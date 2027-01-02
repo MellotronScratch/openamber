@@ -18,6 +18,7 @@ def _configure(openamber, mode):
     openamber.set_select("defrost_control_select", mode)
     openamber.set_number("custom_defrost_min_runtime", 35.0)
     openamber.set_number("custom_defrost_ice_threshold", 90.0)
+    # Not the default (-1.5): these tests let ice grow at Tp -1.5 °C
     openamber.set_number("custom_defrost_ice_max_tp", -1.0)
     openamber.set_sensor("outdoor_humidity", 0.0)
     # Start from the minimum interval, not from what a previous test left
@@ -799,6 +800,62 @@ def test_control_mode_written_once_per_change_and_after_restart(clean_system):
     openamber.set_select("defrost_control_select", "Buitenunit")
     openamber.advance_time(seconds=5, step_s=1)
     assert openamber.get_entity("defrost_control_mode_select") == "Buitenunit"
+
+
+def _exit_temperature_after(openamber, entity, value):
+    setter = openamber.set_switch if isinstance(value, bool) else openamber.set_select
+    setter(entity, value)
+    openamber.advance_time(seconds=5, step_s=1)
+    return openamber.get_entity("exit_defrost_temperature")
+
+
+def test_exit_temperature_raised_only_for_openamber_with_optimizations(clean_system):
+    """3277 is written as 20 °C only with defrost control on OpenAmber and the outdoor unit optimizations on, at
+    initialization and when the defrost control changes at runtime. Otherwise it is never written."""
+    openamber = clean_system
+    _configure(openamber, "Buitenunit")
+    openamber.set_number("exit_defrost_temperature", 18.0)
+
+    # Buitenunit: neither the select nor a restart touches the value
+    assert _exit_temperature_after(openamber, "defrost_control_select", "Buitenunit") == 18
+    openamber.set_switch("mock_simulate_esp_restart", True)
+    openamber.advance_time(seconds=20, step_s=1)
+    assert openamber.get_entity("exit_defrost_temperature") == 18
+
+    # OpenAmber with the optimizations off: not written either
+    assert _exit_temperature_after(openamber, "outdoor_unit_optimizations_enabled", False) == 18
+    assert _exit_temperature_after(openamber, "defrost_control_select", "OpenAmber") == 18
+    assert openamber.get_entity("defrost_control_mode_select") == "Master"
+    # Initialization writes neither 3277 nor 3274 (defrost control) with the optimizations off
+    openamber.set_select("defrost_control_mode_select", "Buitenunit")
+    openamber.set_switch("mock_simulate_esp_restart", True)
+    openamber.advance_time(seconds=20, step_s=1)
+    assert openamber.get_entity("exit_defrost_temperature") == 18
+    assert openamber.get_entity("defrost_control_mode_select") == "Buitenunit"
+
+    # Like the frequency tables, switching the optimizations on takes effect at the next initialization
+    assert _exit_temperature_after(openamber, "outdoor_unit_optimizations_enabled", True) == 18
+    openamber.set_switch("mock_simulate_esp_restart", True)
+    openamber.advance_time(seconds=20, step_s=1)
+    assert openamber.get_entity("exit_defrost_temperature") == 20
+    assert openamber.get_entity("defrost_control_mode_select") == "Master"
+
+    # Switching back does not write 3277; selecting OpenAmber at runtime does
+    assert _exit_temperature_after(openamber, "defrost_control_select", "Buitenunit") == 20
+    openamber.set_number("exit_defrost_temperature", 17.0)
+    assert _exit_temperature_after(openamber, "defrost_control_select", "OpenAmber") == 20
+
+    # The outdoor unit lost its RAM value: initialization writes it again
+    openamber.set_number("exit_defrost_temperature", 17.0)
+    openamber.set_switch("mock_simulate_esp_restart", True)
+    openamber.advance_time(seconds=20, step_s=1)
+    assert openamber.get_entity("exit_defrost_temperature") == 20
+    _exit_temperature_after(openamber, "defrost_control_select", "Buitenunit")
+
+
+def test_ice_counter_tp_limit_default(openamber):
+    """A new installation (or one where the setting was never changed) counts ice only below -1.5 °C."""
+    assert openamber.boot_defaults["custom_defrost_ice_max_tp"] == -1.5
 
 
 def test_defrost_over_three_minutes_keeps_interval(clean_system):

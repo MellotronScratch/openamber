@@ -104,7 +104,10 @@ def openamber(openamber_proc):
     # Read before clean_system sets them, so a test can check what a new installation starts with.
     client.boot_defaults = {
         entity: client.get_entity(entity)
-        for entity in ("power_source_select", "flow_cal_power_source_select", "flow_cal_manual_power")
+        for entity in (
+            "power_source_select", "flow_cal_power_source_select", "flow_cal_manual_power",
+            "custom_defrost_ice_max_tp",
+        )
     }
     yield client
     client.close()

@@ -39,8 +39,9 @@ def _search_and_pair(openamber, index):
 
 def test_estimate_is_default_source(clean_system):
     openamber = clean_system
-    assert openamber.boot_defaults == {
+    expected = {
         "power_source_select": "Geschat", "flow_cal_power_source_select": "Handmatig", "flow_cal_manual_power": 2600}
+    assert {entity: openamber.boot_defaults[entity] for entity in expected} == expected
     openamber.advance_time(seconds=65, step_s=5)
     assert openamber.get_entity("power_usage") == pytest.approx(openamber.get_entity("estimated_power_usage"), abs=1)
 

@@ -766,9 +766,6 @@ bool OpenAmberComponent::AreResumeReadbacksAvailable()
 /// @brief Writes the unit configuration that lives in RAM of the units. Safe to write while the units run.
 void OpenAmberComponent::WriteEEPROMConfiguration()
 {
-  // Defrost control applies to every unit, also with the optimizations off.
-  WriteDefrostControlMode();
-
   if (id(outside_unit_eeprom_version).state == EEPROM_VERSION_HPS)
   {
     ESP_LOGI("amber", "Detected HPS unit based on EEPROM version, not applying outdoor unit optimizations.");
@@ -781,6 +778,8 @@ void OpenAmberComponent::WriteEEPROMConfiguration()
     return;
   }
 
+  WriteDefrostControlMode();
+  WriteDefrostExitTemperature();
   WriteHeatingFrequencyTable();
   WriteCoolingFrequencyTable();
 

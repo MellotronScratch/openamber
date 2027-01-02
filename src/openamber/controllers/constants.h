@@ -264,6 +264,11 @@ static const float FLOW_CAL_W_PER_LPM_K = 998.0f * 4190.0f / 60000.0f;
 static const uint32_t DEFROST_CONTROL_BY_MASTER = 0;
 static const uint32_t DEFROST_CONTROL_BY_OUTDOOR_UNIT = 1;
 
+// Exit temperature (EEPROM 3277) with OpenAmber in control. The outdoor unit ends a forced defrost at the first Tp above
+// 3277, while its own defrosts go on until Tp has been above it for 10 s (3339). At the stock 17 °C a forced defrost
+// therefore stops with a colder coil and can leave ice behind; 20 °C gives about the same end temperature.
+static const float CUSTOM_DEFROST_EXIT_TEMPERATURE_C = 20.0f;
+
 // Custom defrost mode select indices
 static const uint32_t CUSTOM_DEFROST_MODE_OUTDOOR_UNIT = 0;
 static const uint32_t CUSTOM_DEFROST_MODE_OPENAMBER = 1;
