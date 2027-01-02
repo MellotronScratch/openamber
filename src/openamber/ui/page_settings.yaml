@@ -49,6 +49,7 @@ obj:
           - !include settings/page_settings_tab_general_analytics.yaml
           - !include settings/page_settings_tab_general_stiltemodus.yaml
           - !include settings/page_settings_tab_general_hardware.yaml
+          - !include settings/page_settings_tab_general_meetbronnen.yaml
           - !include settings/page_settings_tab_general_mengventielen.yaml
           - !include settings/page_settings_tab_general_mengventielen_z1.yaml
           - !include settings/page_settings_tab_general_mengventielen_z2.yaml
@@ -82,6 +83,7 @@ obj:
           - !include settings/page_settings_tab_dhw_schema.yaml
           - !include settings/page_settings_tab_dhw_legionella.yaml
           - !include settings/page_settings_tab_dhw_winter.yaml
+          - !include settings/page_settings_tab_dhw_max_duur.yaml
           - !include settings/page_settings_tab_dhw_ontdooien.yaml
           - !include settings/page_settings_tab_bijverwarmen.yaml
           - !include settings/page_settings_tab_bijverwarmen_algemeen.yaml

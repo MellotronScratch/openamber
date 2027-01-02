@@ -453,6 +453,7 @@ binary_sensor:
     id: internal_pump_active
     name: "Pomp P0 actief"
     lambda: |-
+      if (id(mock_flow_switch_stuck).state) return true;
       if (!id(pump_p0_relay_switch).state || id(mock_pump_flow_missing).state) return false;
       // mock_flow_switch_min_pwm: lowest duty cycle (%) at which the simulated flow switch makes.
       const float duty = (1000.0f - id(pump_control_pwm_number).state) / 10.0f;
@@ -988,6 +989,12 @@ switch:
       - switch.turn_off: mock_ota_error
     turn_off_action: []
   - platform: template
+    id: mock_flow_switch_stuck
+    # Simulator only: the flow switch (1212) keeps reporting flow, also after pump P0 has stopped.
+    optimistic: true
+    turn_on_action: []
+    turn_off_action: []
+  - platform: template
     id: mock_pump_flow_missing
     # Simulator only: the flow switch (1212) reports no flow, also while pump P0 is commanded on.
     optimistic: true
@@ -1107,6 +1114,56 @@ script:
     then: []
 
 text_sensor:
+  # Flow per step of the stored flow calibration, for the tests: the display only draws it in a chart.
+  - platform: template
+    id: mock_flow_cal_steps
+    name: "Mock flowkalibratie stappen"
+    update_interval: 1s
+    lambda: |-
+      char text[96] = "";
+      size_t length = 0;
+      for (uint32_t i = 0; i < FLOW_CAL_STEP_COUNT; i++) {
+        length += snprintf(text + length, sizeof(text) - length, "%s%.0f%%: %.1f", i == 0 ? "" : " | ",
+                           FLOW_CAL_STEP_PWM[i], id(flow_cal_flow_lpm)[i]);
+      }
+      return std::string(text);
+  # What the pump curve chart really draws, read back from its LVGL objects as PWM:flow, for the tests.
+  - platform: template
+    id: mock_flow_cal_chart
+    name: "Mock flowkalibratie grafiek"
+    update_interval: 1s
+    lambda: |-
+      using namespace openamber_flow_cal_chart;
+      lv_obj_t *plot = id(service_flow_cal_chart);
+      lv_obj_update_layout(plot);
+      const float width = lv_obj_get_content_width(plot) - PAD_LEFT - PAD_RIGHT;
+      const float y_bottom = lv_obj_get_content_height(plot) - PAD_BOTTOM;
+      const uint32_t count = lv_obj_get_child_count(plot);
+      std::string values;
+      int y_max = 0;
+      for (uint32_t i = 0; i < count; i++) {
+        lv_obj_t *child = lv_obj_get_child(plot, i);
+        if (!lv_obj_check_type(child, &lv_label_class) || lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
+        if (lv_color_eq(lv_obj_get_style_text_color(child, LV_PART_MAIN), lv_color_hex(COLOR_CURVE)))
+          values += std::string(" ") + lv_label_get_text(child);
+        else if (lv_obj_get_x(child) < PAD_LEFT && lv_obj_get_y(child) < y_bottom)
+          y_max = std::max(y_max, atoi(lv_label_get_text(child)));
+      }
+      auto line = [&](uint32_t color) {
+        std::string text;
+        for (uint32_t i = 0; i < count; i++) {
+          lv_obj_t *child = lv_obj_get_child(plot, i);
+          if (!lv_obj_check_type(child, &lv_line_class) || lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN) ||
+              !lv_color_eq(lv_obj_get_style_line_color(child, LV_PART_MAIN), lv_color_hex(color))) continue;
+          const lv_point_precise_t *points = lv_line_get_points(child);
+          for (uint32_t k = 0; k < lv_line_get_point_count(child); k++) {
+            text += str_sprintf(" %.1f:%.1f", X_MIN_PCT + (points[k].x - PAD_LEFT) / width * (X_MAX_PCT - X_MIN_PCT),
+                                (y_bottom - points[k].y) / (y_bottom - PAD_TOP) * y_max);
+          }
+        }
+        return text;
+      };
+      return "max " + std::to_string(y_max) + "|" + values + "|" + line(COLOR_CURVE) + "|" + line(COLOR_EXTRAPOLATED);
   - platform: template
     id: system_debug_device_info
     name: "Apparaatinfo"

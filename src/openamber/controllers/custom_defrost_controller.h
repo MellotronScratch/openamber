@@ -92,6 +92,21 @@ inline void WriteDefrostControlMode()
   id(defrost_control_mode_select).make_call().set_index(openamber ? DEFROST_CONTROL_BY_MASTER : DEFROST_CONTROL_BY_OUTDOOR_UNIT).perform();
 }
 
+/// @brief Writes the defrost exit temperature (3277) for forced defrosts while OpenAmber controls the defrost and the
+/// outdoor unit optimizations are on. Otherwise it writes nothing: 3277 only changes in the outdoor unit's RAM, so the
+/// stock value is back after a power cycle of the unit. Called at initialization and when the defrost
+/// control changes; like the frequency tables, a change of the optimizations setting takes effect at initialization.
+inline void WriteDefrostExitTemperature()
+{
+  if (id(defrost_control_select).active_index().value_or(CUSTOM_DEFROST_MODE_OUTDOOR_UNIT) != CUSTOM_DEFROST_MODE_OPENAMBER ||
+      !id(outdoor_unit_optimizations_enabled).state || id(outside_unit_eeprom_version).state == EEPROM_VERSION_HPS)
+  {
+    return;
+  }
+  ESP_LOGI("amber", "CustomDefrost: writing defrost exit temperature (3277) = %.0f°C.", CUSTOM_DEFROST_EXIT_TEMPERATURE_C);
+  id(exit_defrost_temperature).make_call().set_value(CUSTOM_DEFROST_EXIT_TEMPERATURE_C).perform();
+}
+
 class CustomDefrostController
 {
 private:

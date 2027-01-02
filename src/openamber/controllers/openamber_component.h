@@ -80,6 +80,8 @@ void OpenAmberComponent::loop()
 
 void OpenAmberComponent::update()
 {
+  pump_controller_->UpdateSlowFlowSwitchDropOutWarning();
+
   if ((state_ == State::HEAT_COOL || state_ == State::DHW_HEAT) && !id(pump_p0_relay_switch).state)
   {
     ota_in_progress_ = false;
@@ -174,6 +176,8 @@ void OpenAmberComponent::update()
     }
   }
 
+  UpdateDhwMaxDuration();
+
   ThreeWayValvePosition current_valve_position = GetThreeWayValvePosition();
   ThreeWayValvePosition desired_valve_position = GetDesiredThreeWayValvePosition();
   State desired_state = modbus_disconnected_error_occurred_ ? State::WAIT_MODBUS_CONNECTION : (desired_valve_position == ThreeWayValvePosition::DHW ? State::DHW_HEAT : State::HEAT_COOL);
@@ -209,6 +213,7 @@ void OpenAmberComponent::update()
     SetThreeWayValve(desired_valve_position);
     valve_target_position_ = desired_valve_position;
     hot_switch_valve_started_ms_ = App.get_loop_component_start_time() | 1;
+    id(dhw_active).publish_state(hot_switch_to_dhw);
     if (hot_switch_to_dhw)
     {
       heat_cool_controller_->HandOverRunningCompressor();
@@ -317,6 +322,7 @@ void OpenAmberComponent::update()
 
     case State::WAIT_INITIALIZATION:
     {
+      id(dhw_active).publish_state(desired_state == State::DHW_HEAT);
       SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
       break;
     }
@@ -353,6 +359,9 @@ void OpenAmberComponent::update()
           // P1 keeps running while the heat/cool controller idles with heat demand. Running it during DHW
           // pulls water through the CV side of the 3-way valve, so hot DHW water ends up in the floor.
           heat_cool_controller_->StopSecondaryPumpsIfNeeded();
+          // DHW is active from the valve command on, so the DHW demand keeps its hysteresis during the valve travel and
+          // Tw around the restart threshold does not send the valve back.
+          id(dhw_active).publish_state(desired_state == State::DHW_HEAT);
           SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
           break;
         }
@@ -380,11 +389,13 @@ void OpenAmberComponent::update()
           working_mode_call.perform();
           // Same as entering maintenance from heating/cooling.
           id(pump_p0_relay_switch).turn_off();
+          id(dhw_active).publish_state(false);
           SetNextState(State::MAINTENANCE);
           break;
         }
         else if(controlled_stop_requested)
         {
+          id(dhw_active).publish_state(false);
           EnterStandby();
           break;
         }
@@ -394,6 +405,7 @@ void OpenAmberComponent::update()
           // Stopping the DHW pump cycle restarted the pump interval. Heating/cooling must not wait for it after
           // DHW: with demand the pump starts right away, as after initialization.
           pump_controller_->ResetInterval();
+          id(dhw_active).publish_state(false);
           SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
           break;
         }
@@ -756,9 +768,6 @@ bool OpenAmberComponent::AreResumeReadbacksAvailable()
 /// @brief Writes the unit configuration that lives in RAM of the units. Safe to write while the units run.
 void OpenAmberComponent::WriteEEPROMConfiguration()
 {
-  // Defrost control applies to every unit, also with the optimizations off.
-  WriteDefrostControlMode();
-
   if (id(outside_unit_eeprom_version).state == EEPROM_VERSION_HPS)
   {
     ESP_LOGI("amber", "Detected HPS unit based on EEPROM version, not applying outdoor unit optimizations.");
@@ -771,6 +780,8 @@ void OpenAmberComponent::WriteEEPROMConfiguration()
     return;
   }
 
+  WriteDefrostControlMode();
+  WriteDefrostExitTemperature();
   WriteHeatingFrequencyTable();
   WriteCoolingFrequencyTable();
 
@@ -864,6 +875,7 @@ void OpenAmberComponent::ResumeRunningUnits()
   const ThreeWayValvePosition position = GetThreeWayValvePosition();
   valve_target_position_ = position;
 
+  id(dhw_active).publish_state(position == ThreeWayValvePosition::DHW);
   if (position == ThreeWayValvePosition::DHW)
   {
     dhw_controller_->ResumeFromRunningUnits();
@@ -990,6 +1002,104 @@ ThreeWayValvePosition OpenAmberComponent::GetThreeWayValvePosition()
   }
 }
 
+/// @brief Time left in the current DHW run before the maximum DHW duration is reached, 0 once reached. UINT32_MAX
+/// when no run is active, the maximum DHW duration is switched off or there is no maximum (above the mild outside
+/// temperature). A later wind-down of the compressor before the interruption can use this.
+uint32_t OpenAmberComponent::GetDhwRunRemainingMs() const
+{
+  if (!dhw_run_active_ || !id(dhw_max_duration_enabled_switch).state)
+    return UINT32_MAX;
+  const float max_minutes = GetDhwMaxDurationMinutes();
+  if (std::isnan(max_minutes))
+    return UINT32_MAX;
+  const uint32_t max_ms = (uint32_t) (max_minutes * 60000.0f);
+  const uint32_t elapsed_ms = App.get_loop_component_start_time() - dhw_run_started_ms_;
+  return elapsed_ms >= max_ms ? 0 : max_ms - elapsed_ms;
+}
+
+/// @brief A DHW run past its maximum duration that is within the finish margin of its setpoint is finished instead of
+/// interrupted: stopping a few degrees before the setpoint only costs an extra start later. At most
+/// DHW_MAX_DURATION_FINISH_MAX_S past the maximum, so a tank that stays just below its setpoint does not hold off space
+/// heating.
+bool OpenAmberComponent::IsDhwRunAlmostDone() const
+{
+  const float tw = id(dhw_temperature_tw_sensor).state;
+  const float setpoint = id(current_dhw_setpoint_sensor).state;
+  if (std::isnan(tw) || std::isnan(setpoint) || tw < setpoint - id(dhw_max_duration_finish_margin).state)
+    return false;
+  const float max_minutes = GetDhwMaxDurationMinutes();
+  if (std::isnan(max_minutes))
+    return false;
+  const uint32_t max_ms = (uint32_t) (max_minutes * 60000.0f);
+  return !HasElapsedMs(dhw_run_started_ms_, max_ms + DHW_MAX_DURATION_FINISH_MAX_S * 1000UL,
+                       App.get_loop_component_start_time());
+}
+
+/// @brief Maximum DHW duration (switch "Tapwater maximale duur"), like the DHW max. operation time and DHW mode
+/// restriction of Mitsubishi Ecodan. A DHW run that reaches the maximum duration (GetDhwMaxDurationMinutes) while
+/// there is heat demand is interrupted: DHW demand drops (dhw_heating_priority_active_sensor), so the DHW controller
+/// stops as on any end of demand (a running defrost or oil return cycle is finished first) and heating takes the
+/// compressor over (hot switch). Space heating then has priority for "Verwarmen na onderbreking tapwater", or until
+/// the heat demand ends. Afterwards the interrupted run resumes (dhw_resume_interrupted_run), also above the restart
+/// threshold. The resumed run is a new run with its own maximum duration: if it reaches that maximum below the setpoint,
+/// it is interrupted again, so DHW and heating take turns and heating never waits longer than the maximum (as with
+/// Mitsubishi Ecodan). Without heat demand the run continues, as with Daikin: the maximum only applies when the house
+/// needs the heat. A run that is almost at its setpoint is finished first (IsDhwRunAlmostDone), and a run that has
+/// reached its setpoint (still active while the compressor and pumps stop) is never interrupted. Never during a
+/// legionella run or an SG Ready boost.
+void OpenAmberComponent::UpdateDhwMaxDuration()
+{
+  const uint32_t now = App.get_loop_component_start_time();
+  const bool enabled = id(dhw_max_duration_enabled_switch).state;
+
+  if (id(dhw_active).state)
+  {
+    if (!dhw_run_active_)
+    {
+      dhw_run_active_ = true;
+      dhw_run_started_ms_ = now;
+    }
+  }
+  else
+  {
+    dhw_run_active_ = false;
+  }
+
+  if (id(dhw_heating_priority_active_sensor).state)
+  {
+    const uint32_t priority_ms = (uint32_t) id(dhw_heating_priority_duration_number).state * 60000UL;
+    const bool elapsed = HasElapsedMs(dhw_heating_priority_started_ms_, priority_ms, now);
+    const bool heat_demand = id(heat_demand_active_sensor).state;
+    // An SG Ready max boost wants the tank heated now: it ends the priority, as it never starts one.
+    const bool max_boost = id(sg_ready_max_boost_mode_active_sensor).state;
+    if (!enabled || elapsed || !heat_demand || max_boost)
+    {
+      ESP_LOGI("amber", "Maximum DHW duration: heating priority ended (%s), DHW may continue.",
+               !enabled ? "switched off" : (elapsed ? "time elapsed" : (max_boost ? "SG Ready max boost" : "no heat demand")));
+      dhw_heating_priority_started_ms_ = 0;
+      id(dhw_heating_priority_active_sensor).publish_state(false);
+    }
+  }
+  else if (enabled && GetDhwRunRemainingMs() == 0 &&
+           id(dhw_temperature_tw_sensor).state < id(current_dhw_setpoint_sensor).state &&
+           !id(dhw_legionella_run_active_sensor).state && !id(sg_ready_max_boost_mode_active_sensor).state &&
+           id(heat_demand_active_sensor).state && !IsDhwRunAlmostDone())
+  {
+    ESP_LOGI("amber", "Maximum DHW duration of %.0f min reached with heat demand, interrupting DHW for %.0f min of heating.",
+             GetDhwMaxDurationMinutes(), id(dhw_heating_priority_duration_number).state);
+    dhw_heating_priority_started_ms_ = now;
+    id(dhw_resume_interrupted_run) = true;
+    id(dhw_heating_priority_active_sensor).publish_state(true);
+  }
+
+  // The interrupted run is done once the tank reaches its setpoint, or when DHW is switched off.
+  if (id(dhw_resume_interrupted_run) &&
+      (id(dhw_temperature_tw_sensor).state >= id(current_dhw_setpoint_sensor).state || !id(dhw_enabled_switch).state))
+  {
+    id(dhw_resume_interrupted_run) = false;
+  }
+}
+
 /// @brief Determines the desired position of the 3-way valve based on active demands. DHW has priority over heating/cooling.
 /// @return 
 ThreeWayValvePosition OpenAmberComponent::GetDesiredThreeWayValvePosition()
@@ -1102,6 +1212,7 @@ void OpenAmberComponent::StopControllers()
   pump_controller_->Stop();
   heat_cool_controller_->StopAndSetIdleState();
   dhw_controller_->StopAndSetIdleState();
+  id(dhw_active).publish_state(false);
   auto working_mode_call = id(working_mode_switch).make_call();
   working_mode_call.set_index(WORKING_MODE_STANDBY);
   working_mode_call.perform();

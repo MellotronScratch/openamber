@@ -70,6 +70,12 @@ binary_sensor:
         return true;
       }
 
+      // Maximum DHW duration: space heating has priority after an interrupted run.
+      if(id(dhw_heating_priority_active_sensor).state)
+      {
+        return false;
+      }
+
       if(!id(dhw_schedule_active_sensor).state)
       {
          return false;
@@ -81,6 +87,12 @@ binary_sensor:
       }
 
       if(id(dhw_active).state)
+      {
+        return true;
+      }
+
+      // An interrupted run is finished after the heating priority, also above the restart threshold.
+      if(id(dhw_resume_interrupted_run))
       {
         return true;
       }
@@ -128,6 +140,14 @@ binary_sensor:
 
 - platform: template
   id: dhw_active
+
+# Maximum DHW duration: a DHW run was interrupted and space heating has priority now. Published by the controller.
+- platform: template
+  id: dhw_heating_priority_active_sensor
+  name: "Tapwater onderbroken voor verwarmen"
+  device_class: running
+  web_server:
+    sorting_group_id: diagnostic
 
 - platform: template
   name: "Legionellacyclus actief"
@@ -898,6 +918,8 @@ binary_sensor:
   web_server:
     sorting_group_id: error_codes
 
+# TO03: the flow switch still reported flow 120 s after the pump stop. A warning, not an error: the pump is already
+# off, so the controller goes idle and may start again. Clears itself once the flow switch drops out.
 - platform: template
   id: error_pump_stop_timeout
   name: "Pomp stop timeout"
@@ -988,7 +1010,6 @@ binary_sensor:
            id(error_pump_start_timeout).state ||
            id(error_compressor_start_timeout).state ||
            id(error_compressor_unexpected_stop).state ||
-           id(error_pump_stop_timeout).state ||
            id(error_modbus_connection_timeout).state ||
            id(error_three_way_valve_state_timeout).state ||
            id(error_inside_unit_failsafe).state ||
@@ -1057,7 +1078,8 @@ binary_sensor:
            id(error_flag_p13).state ||
            id(error_flag_inside_comm_failsafe).state ||
            id(error_flag_inside_eeprom).state ||
-           id(error_flag_pump_p0_alarm).state;
+           id(error_flag_pump_p0_alarm).state ||
+           id(error_pump_stop_timeout).state;
 
 # TO10: the outdoor unit did not start a defrost that OpenAmber requested (custom defrost). Latched like TO01-TO09.
 - platform: template

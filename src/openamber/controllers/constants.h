@@ -162,6 +162,10 @@ static const uint32_t BACKUP_HEATER_OFF_SETTLE_TIME_S = 2 * 60;
 // at its value from the defrost start, and at the latest after this time.
 static const uint32_t DEFROST_BACKUP_HEATER_BOOST_MAX_S = 15 * 60;
 static const uint32_t DHW_BACKUP_HEATER_GRACE_PERIOD_S = 10 * 60;
+// Maximum DHW duration: a run that is within the finish margin of its setpoint at the maximum duration is finished
+// instead of interrupted, but at most this long after the maximum, so a tank that stays just below its setpoint
+// cannot hold off space heating.
+static const uint32_t DHW_MAX_DURATION_FINISH_MAX_S = 30 * 60;
 
 // Dhw
 static const uint32_t DHW_PUMP_TEMPERATURE_SETTLE_TIME_S = 2 * 60;
@@ -244,6 +248,7 @@ static const uint32_t FLOW_CAL_MIN_PWM_SEARCH_ESTIMATE_S = 2 * 60;
 static const uint32_t FLOW_CAL_SAMPLE_INTERVAL_S = 15;       // Tuo/Tui are read every 15 s
 static const uint32_t FLOW_CAL_MIN_SAMPLES = 5;
 static const float FLOW_CAL_MIN_HEATER_DELTA_T_K = 0.3f;     // Smaller rise: flow too high to measure
+static const float FLOW_CAL_MIN_ELEMENT_POWER_W = 500.0f;     // Less measured: not the element (wrong channel)
 static const float FLOW_CAL_MAX_TUO_C = 55.0f;               // Abort above this supply temperature
 // Electrical power of the backup element (nominal 3 kW at 230 V). Used for "Stroomverbruik" and the flow calibration.
 static const float BACKUP_HEATER_POWER_W = 2600.0f;
@@ -262,6 +267,11 @@ static const float FLOW_CAL_W_PER_LPM_K = 998.0f * 4190.0f / 60000.0f;
 // Defrost control mode (EEPROM 3274) select indices
 static const uint32_t DEFROST_CONTROL_BY_MASTER = 0;
 static const uint32_t DEFROST_CONTROL_BY_OUTDOOR_UNIT = 1;
+
+// Exit temperature (EEPROM 3277) with OpenAmber in control. The outdoor unit ends a forced defrost at the first Tp above
+// 3277, while its own defrosts go on until Tp has been above it for 10 s (3339). At the stock 17 °C a forced defrost
+// therefore stops with a colder coil and can leave ice behind; 20 °C gives about the same end temperature.
+static const float CUSTOM_DEFROST_EXIT_TEMPERATURE_C = 20.0f;
 
 // Custom defrost mode select indices
 static const uint32_t CUSTOM_DEFROST_MODE_OUTDOOR_UNIT = 0;
