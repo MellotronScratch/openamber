@@ -80,6 +80,8 @@ void OpenAmberComponent::loop()
 
 void OpenAmberComponent::update()
 {
+  pump_controller_->UpdateSlowFlowSwitchDropOutWarning();
+
   if ((state_ == State::HEAT_COOL || state_ == State::DHW_HEAT) && !id(pump_p0_relay_switch).state)
   {
     ota_in_progress_ = false;
@@ -211,6 +213,7 @@ void OpenAmberComponent::update()
     SetThreeWayValve(desired_valve_position);
     valve_target_position_ = desired_valve_position;
     hot_switch_valve_started_ms_ = App.get_loop_component_start_time() | 1;
+    id(dhw_active).publish_state(hot_switch_to_dhw);
     if (hot_switch_to_dhw)
     {
       heat_cool_controller_->HandOverRunningCompressor();
@@ -319,6 +322,7 @@ void OpenAmberComponent::update()
 
     case State::WAIT_INITIALIZATION:
     {
+      id(dhw_active).publish_state(desired_state == State::DHW_HEAT);
       SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
       break;
     }
@@ -355,6 +359,9 @@ void OpenAmberComponent::update()
           // P1 keeps running while the heat/cool controller idles with heat demand. Running it during DHW
           // pulls water through the CV side of the 3-way valve, so hot DHW water ends up in the floor.
           heat_cool_controller_->StopSecondaryPumpsIfNeeded();
+          // DHW is active from the valve command on, so the DHW demand keeps its hysteresis during the valve travel and
+          // Tw around the restart threshold does not send the valve back.
+          id(dhw_active).publish_state(desired_state == State::DHW_HEAT);
           SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
           break;
         }
@@ -382,11 +389,13 @@ void OpenAmberComponent::update()
           working_mode_call.perform();
           // Same as entering maintenance from heating/cooling.
           id(pump_p0_relay_switch).turn_off();
+          id(dhw_active).publish_state(false);
           SetNextState(State::MAINTENANCE);
           break;
         }
         else if(controlled_stop_requested)
         {
+          id(dhw_active).publish_state(false);
           EnterStandby();
           break;
         }
@@ -396,6 +405,7 @@ void OpenAmberComponent::update()
           // Stopping the DHW pump cycle restarted the pump interval. Heating/cooling must not wait for it after
           // DHW: with demand the pump starts right away, as after initialization.
           pump_controller_->ResetInterval();
+          id(dhw_active).publish_state(false);
           SwitchThreeWayValveAndWait(desired_valve_position, desired_state);
           break;
         }
@@ -758,9 +768,6 @@ bool OpenAmberComponent::AreResumeReadbacksAvailable()
 /// @brief Writes the unit configuration that lives in RAM of the units. Safe to write while the units run.
 void OpenAmberComponent::WriteEEPROMConfiguration()
 {
-  // Defrost control applies to every unit, also with the optimizations off.
-  WriteDefrostControlMode();
-
   if (id(outside_unit_eeprom_version).state == EEPROM_VERSION_HPS)
   {
     ESP_LOGI("amber", "Detected HPS unit based on EEPROM version, not applying outdoor unit optimizations.");
@@ -773,6 +780,8 @@ void OpenAmberComponent::WriteEEPROMConfiguration()
     return;
   }
 
+  WriteDefrostControlMode();
+  WriteDefrostExitTemperature();
   WriteHeatingFrequencyTable();
   WriteCoolingFrequencyTable();
 
@@ -866,6 +875,7 @@ void OpenAmberComponent::ResumeRunningUnits()
   const ThreeWayValvePosition position = GetThreeWayValvePosition();
   valve_target_position_ = position;
 
+  id(dhw_active).publish_state(position == ThreeWayValvePosition::DHW);
   if (position == ThreeWayValvePosition::DHW)
   {
     dhw_controller_->ResumeFromRunningUnits();
@@ -1202,6 +1212,7 @@ void OpenAmberComponent::StopControllers()
   pump_controller_->Stop();
   heat_cool_controller_->StopAndSetIdleState();
   dhw_controller_->StopAndSetIdleState();
+  id(dhw_active).publish_state(false);
   auto working_mode_call = id(working_mode_switch).make_call();
   working_mode_call.set_index(WORKING_MODE_STANDBY);
   working_mode_call.perform();

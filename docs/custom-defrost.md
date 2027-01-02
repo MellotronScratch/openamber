@@ -17,7 +17,9 @@ OpenAmber can decide by itself when the outdoor unit defrosts. All defrost setti
 | OpenAmber | 3274 is set to master. OpenAmber starts a defrost by writing working mode 4 while heating with the compressor running. |
 
 The mode is remembered, also after a restart or update. OpenAmber writes 3274 the same way as the frequency tables:
-once when the control initialises (boot, restart, update) and immediately on every mode change. After that 3274 is
+once when the control initialises (boot, restart, update) and immediately on every mode change. At initialisation this
+only happens with **Outdoor unit optimisations** on and not on HPS outdoor units: OpenAmber defrost control is not
+supported there. After that 3274 is
 not rewritten. A Modbus write to 3274 only changes the RAM of the outdoor unit, not its EEPROM; after a power cut of
 only the outdoor unit, 3274 is back at its EEPROM value until OpenAmber initialises again or you change the mode. You
 can change the mode at any time, also from Home Assistant (for example to Outdoor unit when you are away). A defrost
@@ -86,7 +88,7 @@ itself does not change the interval.
 
 With a humidity sensor OpenAmber counts how much ice grows: the difference between the vapour pressure of the outdoor
 air and the vapour pressure over ice at Tp (Pa), summed over the compressor time since the last defrost (Pa·h). If the
-coil is above the frost point or not below the **Ice counter Tp limit** (default −1 °C), nothing is added: Tp is
+coil is above the frost point or not below the **Ice counter Tp limit** (default −1.5 °C), nothing is added: Tp is
 measured at the coldest point of the coil, so just below 0 °C much of the fins is still above freezing and condensate
 drains off as water instead of freezing. When the counter
 reaches the **Ice counter threshold** (default 90 Pa·h), a defrost is started after the minimum
@@ -123,6 +125,17 @@ after 48 min (execution about 4 min). At 80 % RH that was 25–50 Pa per hour an
 visible at 66 Pa·h). With 90 Pa·h it is about 65–70 min in fog and 2 to 3.5 hours at 80 % RH. In a night with Ta −1
 to −3 °C the counter reached 90 Pa·h after 74–118 min, and all seven ice counter defrosts showed visible frost (2118
 time 3:15–4:15).
+
+## End of a forced defrost
+
+The outdoor unit itself ends the defrost. A forced defrost stops at the first Tp above the exit temperature (3277), a
+defrost the unit starts itself goes on until Tp has been above it for 10 s (3339). With the stock 17 °C a forced
+defrost ends with a colder coil and can leave ice behind, mostly at the top of the coil in rain or wet snow. So with
+defrost control on OpenAmber and **Outdoor unit optimisations** on, OpenAmber writes 3277 = 20 °C: at initialisation
+(also after a Modbus connection loss of 2 min or longer) and when the defrost control changes. Like the frequency
+tables, turning the optimisations on takes effect at the next initialisation. When you turn one of the two off,
+3277 stays at 20 °C until a power cycle of the outdoor unit. HPS outdoor units are skipped. A value you set by hand in
+OpenAmber mode stays until the next of these writes.
 
 ## Settings
 
@@ -164,7 +177,7 @@ The source is under **Defrost → General**, the other settings under **Defrost 
 | --- | --- | --- |
 | Outdoor humidity source (General) | None | A paired BLE sensor or Extern (a value from Home Assistant). |
 | Ice counter threshold | 90 Pa·h | Defrost as soon as this much ice growth has been counted (see Ice counter). 0 = off. |
-| Ice counter Tp limit | −1 °C | The ice counter only counts while Tp is below this (−3 to 0 °C). Lower it if the coil stays clean at this Tp. |
+| Ice counter Tp limit | −1.5 °C | The ice counter only counts while Tp is below this (−3 to 0 °C). Lower it if the coil stays clean at this Tp. |
 
 The same page shows the current humidity and the ice counter. As long as no sensor is selected, the threshold and
 these values are greyed out and cannot be changed.
